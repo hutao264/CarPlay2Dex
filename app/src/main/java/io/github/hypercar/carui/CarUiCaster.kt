@@ -1055,11 +1055,7 @@ object CarUiCaster {
             MapPreview.desktopClockDisplay(ticket, boundService)?.let { id ->
                 context.getSystemService(DisplayManager::class.java)?.getDisplay(id)
             } else null
-        val direct = clockDisplay != null && current() && withContext(Dispatchers.IO) {
-            guard.startDirect(SystemClock.uptimeMillis()) {
-                startDirectHome(context, c, surface, clockDisplay, trace, current)
-            }.also { if (it) directStartup.set(guard) }
-        }
+        val direct = false
         trace?.log("home_output", "direct=$direct clockDisplay=${clockDisplay?.displayId}")
         val created = if (direct || !current()) "none" else
             SpikeShell.createDisplay(null, width, height, DPI, 0, "hypercar-d1", boundService)
@@ -1150,51 +1146,15 @@ object CarUiCaster {
         }
     }
 
-    private suspend fun startHomeDisplay(context: Context, encoder: SpikeCaster, surface: android.view.Surface,
+        private suspend fun startHomeDisplay(context: Context, encoder: SpikeCaster, surface: android.view.Surface,
                                          result: String, ticket: Long, owner: IBinder, initial: Boolean,
                                          current: () -> Boolean): String? {
         var shellId = shellHomeDisplayId
-        if (current() && privateFallbackTicket != ticket && !SpikeShell.hasHomeDisplayIsolation(result)) {
-            encoder.setPushing(false)
-            val before = encoder.encodedFrameCount
-            val presentation = withContext(Dispatchers.Main.immediate) {
-                if (!current()) return@withContext null
-                try {
-                    CarHomePresentation.open(context.applicationContext, surface, width, height, DPI).also {
-                        privateHome = it
-                        displayId = it.displayId
-                    }
-                } catch (error: Exception) {
-                    HyperCarRepo.log("CARUI: 私有首页启动失败 ${error.message}")
-                    null
-                }
-            }
-            if (presentation != null) {
-                val rendered = awaitProjectionFirstFrame(
-                    current = { current() && presentation.active },
-                    drawn = { presentation.hasDrawn },
-                    encoded = { encoder.encodedFrameCount > before },
-                )
-                if (rendered && current() && presentation.active) {
-                    if (shellId > 0 && SpikeShell.releaseDisplay(shellId, owner).startsWith("OK")) shellHomeDisplayId = -1
-                    encoder.setPushing(true)
-                    encoder.requestSyncFrame()
-                    return "private Presentation"
-                }
-                withContext(NonCancellable + Dispatchers.Main.immediate) {
-                    release("private home trial") { presentation.close() }
-                }
-                privateHome = null
-                displayId = -1
-                HyperCarRepo.log("CARUI: 私有首页未取得首帧，尝试原首页输出")
-            }
-            privateFallbackTicket = ticket
-        }
         if (!current()) return null
         if (shellId <= 0 || !SpikeShell.updateDisplaySurface(shellId, surface, 0, 0, 0, owner).startsWith("OK")) {
             if (shellId > 0 && !SpikeShell.releaseDisplay(shellId, owner).startsWith("OK")) return null
             if (!current()) return null
-            val replacement = SpikeShell.createDisplay(surface, width, height, DPI, 0, "hypercar-d1", owner)
+            val replacement = SpikeShell.createDisplay(surface, width, height, DPI, 0, "SamsungDex-CarPlay", owner)
             shellId = homeId(replacement)
             shellHomeDisplayId = shellId
             if (shellId <= 0) HyperCarRepo.log("CARUI: shell 首页副屏恢复失败 $replacement")
@@ -1203,16 +1163,29 @@ object CarUiCaster {
         displayId = shellId
         encoder.setPushing(true)
         encoder.requestSyncFrame()
-        val launch = SpikeDisplay.amStartComponentOnDisplay(shellId, homeComponent) {
-            current() && SpikeShell.userServiceBinder === owner
+
+        val canRun = { current() && SpikeShell.userServiceBinder === owner }
+        ShizukuTools.exec("settings put system dexonpc_connection_state 1", 3_000, canRun)
+        ShizukuTools.exec("settings put global force_desktop_mode_on_external_displays 1", 3_000, canRun)
+        val dexLaunch = SpikeDisplay.amStartComponentOnDisplay(
+            shellId,
+            "com.sec.android.app.desktoplinux/.ui.DesktopActivity",
+            canStart = canRun
+        )
+        if (dexLaunch.ok) return "SamsungDeX: ${dexLaunch.detail}"
+
+        val launcherCmd = "am start -a android.intent.action.MAIN -c android.intent.category.HOME --display $shellId"
+        val fallback = SpikeDisplay.launchWithRetry(launcherCmd, canRun, retry = true) {
+            ShizukuTools.exec(launcherCmd, 8_000, canRun)
         }
-        if (launch.ok) return launch.detail
-        if (initial && launch.unconfirmed) throw HomeStartFailure(HomeStartFailure.Stage.UNCONFIRMED, launch.detail)
-        HyperCarRepo.log("CARUI: 首页启动失败 ${launch.detail}")
+        if (fallback.ok) return "SamsungDeX-Home: ${fallback.detail}"
+        if (initial && fallback.unconfirmed) throw HomeStartFailure(HomeStartFailure.Stage.UNCONFIRMED, fallback.detail)
+        HyperCarRepo.log("CARUI: Samsung DeX 启动失败 ${fallback.detail}")
         return null
     }
 
     private val homeComponent get() = "io.github.hypercar/" + CarHomeActivity::class.java.name
+
 
     private fun homeId(result: String): Int =
         result.takeIf { it.startsWith("OK id=") }?.removePrefix("OK id=")?.substringBefore(' ')?.toIntOrNull() ?: -1
@@ -1339,21 +1312,25 @@ object CarUiCaster {
         page: CarTouchPage.Stamp, grantCurrent: () -> Boolean, screenAllowed: () -> Boolean,
     ): CarTouchGesture.Target? {
         if (!screenAllowed()) return null
-        fun samePage() = MapController.touchPageStamp() == page
-        if (page.map) {
-            if (!MapController.fullscreenInputActive) return null
-            val mapDisplay = MapController.fullscreenDisplayId.takeIf { it > 0 } ?: return null
-            fun sameMap() = samePage() && MapController.fullscreenInputActive &&
-                mapDisplay == MapController.fullscreenDisplayId
-            return CarTouchGesture.Target(
-                isCurrent = { sameMap() && screenAllowed() },
-                send = { MapController.onTouch(it, page, grantCurrent) },
-                cancel = { frame ->
-                    if (sameMap()) MapController.onTouch(frame, page, grantCurrent)
-                    else MapController.cancelRetiredFullscreenTouch()
-                },
-            )
+        val targetId = displayId
+        if (targetId <= 0) return null
+        var downTime = 0L
+        fun injectFrame(frame: CarTouchFrame): Boolean {
+            val now = SystemClock.uptimeMillis()
+            if (frame.masked == MotionEvent.ACTION_DOWN) downTime = now
+            val event = frame.obtain(if (downTime > 0L) downTime else now, now)
+            return try {
+                SpikeShell.touchEvent(targetId, event).startsWith("OK")
+            } finally {
+                event.recycle()
+            }
         }
+        return CarTouchGesture.Target(
+            isCurrent = { running && displayId == targetId && screenAllowed() },
+            send = ::injectFrame,
+            cancel = { frame -> injectFrame(frame) },
+        )
+    }
         val home = CarHomeWindow.current?.takeIf { it.displayId == displayId && it.root.isAttachedToWindow } ?: return null
         return CarTouchGesture.Target(
             isCurrent = {
