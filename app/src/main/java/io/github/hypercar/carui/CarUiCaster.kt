@@ -1331,15 +1331,6 @@ object CarUiCaster {
             cancel = { frame -> injectFrame(frame) },
         )
     }
-        val home = CarHomeWindow.current?.takeIf { it.displayId == displayId && it.root.isAttachedToWindow } ?: return null
-        return CarTouchGesture.Target(
-            isCurrent = {
-                home === CarHomeWindow.current && samePage() && home.root.isAttachedToWindow &&
-                    home.displayId == displayId && screenAllowed()
-            },
-            send = home::dispatchCarTouch,
-        )
-    }
 
     /** Retire the page stamp immediately, then cancel a retired gesture on the UI thread. */
     internal fun cancelHomeLayoutTouches() {
