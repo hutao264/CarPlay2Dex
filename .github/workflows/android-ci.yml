@@ -63,6 +63,7 @@ jobs:
           ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
           CMAKE_GENERATOR: Ninja
           CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+          CARGO_BUILD_JOBS: '2'
         run: |
           set -eu
           cd rust-core
@@ -104,7 +105,7 @@ jobs:
         run: |
           set -eu
           chmod +x gradlew
-          ./gradlew :app:assembleRelease -Phypercar.officialBuild=true --stacktrace
+          ./gradlew :app:assembleRelease -Phypercar.officialBuild=true --no-daemon --max-workers=2 "-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8" --stacktrace
 
       - name: 打包并校验产物
         id: package
