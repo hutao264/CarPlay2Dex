@@ -502,8 +502,11 @@ class SpikeShellService @JvmOverloads constructor(context: Context? = null) : IS
             // TRUSTED（shell 已具备）；ALWAYS_UNLOCKED 另有权限，部分 ROM 不给，故三级降级。
             val ownGroup = SpikeShell.OWN_DISPLAY_GROUP_FLAG
             val alwaysUnlocked = SpikeShell.ALWAYS_UNLOCKED_DISPLAY_FLAG
+            val samsungDexDesktop = 1 shl 17
+            val fullFlags = base or flags or touch or ownFocus or trusted or ownGroup or alwaysUnlocked
             val candidates = intArrayOf(
-                base or flags or touch or ownFocus or trusted or ownGroup or alwaysUnlocked,
+                fullFlags or samsungDexDesktop,
+                fullFlags,
                 base or flags or touch or ownFocus or trusted or ownGroup,
                 base or flags or touch or ownFocus or trusted,
                 base or flags or touch or ownFocus,
