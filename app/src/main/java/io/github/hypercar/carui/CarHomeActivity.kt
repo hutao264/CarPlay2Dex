@@ -14,8 +14,13 @@ class CarHomeActivity : ComponentActivity() {
     private var expectedDisplayId = -1
     private var displayListener: DisplayManager.DisplayListener? = null
 
-    override fun onCreate(savedInstanceState: Bundle?) {
+        override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // DeX 已经在这块副屏上跑起来了：别让「首页缺失自动恢复」把 DeX 顶掉再自我结束。
+        if (DexDesktop.active) {
+            finish()
+            return
+        }
         val id = display?.displayId ?: 0
         val recovery = if (intent.hasExtra(SpikeDisplay.HOME_RECOVERY)) {
             val serial = intent.getLongExtra(SpikeDisplay.HOME_RECOVERY, 0)
