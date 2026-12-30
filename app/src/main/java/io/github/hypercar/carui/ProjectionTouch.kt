@@ -176,7 +176,14 @@ internal class ProjectionTouchQueue(private val scope: CoroutineScope) {
         val touch = gesture ?: return false
         if (frame.masked == MotionEvent.ACTION_UP || frame.masked == MotionEvent.ACTION_CANCEL) gesture = null
         synchronized(queue) {
-            if (frame.masked == MotionEvent.ACTION_MOVE && queue.size >= 32) return true
+            if (frame.masked == MotionEvent.ACTION_MOVE) {
+                if (queue.size >= 32) return true
+                // 卡顿时把积压的旧 MOVE 丢掉，只留最新一帧：拖动才不会越拖越迟、手抬了画面还在动。
+                val last = queue.lastOrNull()
+                if (last != null && last.touch === touch && last.frame.masked == MotionEvent.ACTION_MOVE) {
+                    queue.removeLast()
+                }
+            }
             queue.addLast(Packet(touch, frame, down, SystemClock.uptimeMillis()))
             if (draining) return true
             draining = true
@@ -194,8 +201,10 @@ internal class ProjectionTouchQueue(private val scope: CoroutineScope) {
                 val event = packet.frame.obtain(packet.down, packet.at)
                 try {
                     val result = packet.touch.send(event)
-                    if (result != "OK" && packet.frame.masked != MotionEvent.ACTION_DOWN &&
-                        packet.frame.masked != MotionEvent.ACTION_CANCEL) {
+                    // 只有“抬起失败”才需要补 CANCEL 把这条流收尾；
+                    // MOVE 失败只是这一帧没送进去，绝不能因此结束整段拖拽。
+                    if (result != "OK" && (packet.frame.masked == MotionEvent.ACTION_UP ||
+                            packet.frame.masked == MotionEvent.ACTION_POINTER_UP)) {
                         event.action = MotionEvent.ACTION_CANCEL
                         packet.touch.send(event)
                     }
