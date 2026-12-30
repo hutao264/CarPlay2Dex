@@ -250,20 +250,11 @@ object CarUiCaster {
             MapController.cancelRetiredFullscreenTouch()
             return cycle
         }
-        var lastScreenOffAt = 0L
-        val receiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
+       val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
                 if (!active()) return
-                val now = SystemClock.elapsedRealtime()
-                if (intent.action == Intent.ACTION_SCREEN_OFF) lastScreenOffAt = now
-                // 系统休眠会顺手把面板点亮（旧日志：SCREEN_OFF → 2.2 秒 → SCREEN_ON）。
-                // 只对“自动唤醒”再断电；你自己按电源键超过 3 秒的不会被打扰。
-                if (intent.action == Intent.ACTION_SCREEN_ON && running && lastScreenOffAt > 0L &&
-                    now - lastScreenOffAt < 3_000L) {
-                    HyperCarRepo.log("CARUI: 面板二次断电=${SpikeShell.setPhysicalScreenPower(false)}")
-                }
                 recordScreenChange()
-                events.trySend(intent.action.orEmpty() to now)
+                events.trySend(intent.action.orEmpty() to SystemClock.elapsedRealtime())
             }
         }
         val filter = IntentFilter().apply {
@@ -656,8 +647,7 @@ object CarUiCaster {
                     ShizukuTools.isReady && pageRequest != null &&
                     MapController.stablePageRequest(sourcePage) === pageRequest &&
                     HyperCarRepo.snapshots.value.pipeline.screenOwned == true
-                val missing = canRepair && privateHome == null && !sourcePage.map && mounted == null &&
-                    !DexDesktop.active
+                val missing = canRepair && privateHome == null && !sourcePage.map && mounted == null
                 val missingOwner = if (missing) Triple(sourcePage, pageRequest, binding) else null
                 if (missingHome.observe(uptime, id, missing, missingOwner) && home != null && binding != null) {
                     relaunch?.cancel()
@@ -1103,6 +1093,21 @@ object CarUiCaster {
         videoEncoding = VideoEncodingSelection(requested, plan, c.encoderMode, configuredFps, realtimeGuaranteed)
         // 真息屏：给物理面板断电（scrcpy 同款）。这个接口本来就有，只是从来没人调用。
         HyperCarRepo.log("CARUI: 面板断电=${SpikeShell.setPhysicalScreenPower(false)}")
+        // 断电后 5 秒内如果面板又被系统点回来（旧日志：SCREEN_OFF → 2.2 秒 → SCREEN_ON），再断一次。
+        // 放在这里而不是屏幕广播里：monitor 那个方法太大，塞匿名对象会被 ART 校验器拒（VerifyError）。
+        scope.launch {
+            var checks = 0
+            while (checks < 10) {
+                checks += 1
+                kotlinx.coroutines.delay(500)
+                if (!current()) return@launch
+                val screenPower = context.getSystemService(PowerManager::class.java)
+                if (screenPower != null && screenPower.isInteractive) {
+                    HyperCarRepo.log("CARUI: 面板二次断电=${SpikeShell.setPhysicalScreenPower(false)}")
+                    return@launch
+                }
+            }
+        }
         // 系统不睡：否则休眠时 DPC 会把面板模式重置回 NORMAL，屏又亮回来。
         withContext(Dispatchers.IO) { ShizukuTools.exec("svc power stayon true", 3_000) { current() } }
         running = true
