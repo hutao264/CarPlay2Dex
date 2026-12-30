@@ -487,7 +487,12 @@ object SettingsStore {
     /** 是否 CarWith 模式。 */
     val carWithMode: Boolean get() = carSource == "carwith"
     val systemCarLifeMode: Boolean get() = carSource == "system_carlife"
-    val carLifeMode: Boolean get() = io.github.hypercar.session.CarLifeSourcePolicy.isGateway(carSource)
+     val carLifeMode: Boolean get() = io.github.hypercar.session.CarLifeSourcePolicy.isGateway(carSource)
+
+    /** 画面来源用三星 DeX：建屏时让虚拟屏跑 DeX 桌面，而不是 HyperCar 自绘车机首页。 */
+    var dexDesktop: Boolean
+        get() = p().getBoolean("dex_desktop", false)
+        set(value) = p().edit().putBoolean("dex_desktop", value).apply()
 
     var carRingtone: Boolean
         get() = p().getBoolean("car_ringtone", true)
