@@ -12,14 +12,16 @@ import kotlinx.coroutines.delay
  * Samsung DeX 车机输出。
  *
  * 车机是 CarPlay 的接收端（sink），HyperCar 是发送端（source），视频只有一路编码器 Surface。
- * 所以「把 DeX 投上车机」不是再采集一次手机屏幕，而是把 HyperCar 自建的那块虚拟屏里
- * 跑的内容从「自绘车机首页」换成「三星 DeX 桌面」。
+ * 所以「把 DeX 投上车机」= 让 HyperCar 自建的那块虚拟屏里跑三星 DeX 桌面。
  *
- * 三星只在「新增一块外接屏」的那一刻读 force_desktop_mode_on_external_displays，
- * 因此 prepare() 必须在 SpikeShell.createDisplay() 之前调用。
+ * 0.1.0.740 的实测结果：只写 force_desktop_mode_on_external_displays 一个开关不够，
+ * 描述符里起来的不是 DeX Home（probe hit=false）。桌面模式需要 3 个全局开关一起，
+ * 而且不能靠 HOME 意图去猜，得先问系统 DeX Home 的真实 Activity 再点名启动。
  */
 internal object DexDesktop {
-    private const val KEY_FORCE_DESKTOP = "force_desktop_mode_on_external_displays"
+    private const val KEY_FORCE = "force_desktop_mode_on_external_displays"
+    private const val KEY_FREEFORM = "enable_freeform_support"
+    private const val KEY_MULTI_WINDOW = "enable_non_resizable_multi_window"
     private const val DEX_HOME_PKG = "com.sec.android.app.desktoplauncher"
 
     /** DeX 真的起来了吗：只有它 true 时，首页自动恢复才会让位给 DeX，避免把 DeX 顶掉。 */
@@ -29,45 +31,89 @@ internal object DexDesktop {
 
     fun enabled(): Boolean = SettingsStore.dexDesktop
 
-    /** 建屏之前调用：on=true 打开「外接屏走桌面模式」，on=false 还原系统默认。 */
+    /** 建屏之前调用：on=true 打开桌面模式，on=false 还原系统默认。 */
     suspend fun prepare(owner: IBinder?, on: Boolean) {
         val canRun = { owner == null || SpikeShell.userServiceBinder === owner }
         val value = if (on) 1 else 0
         if (!on) active = false
-        val r = ShizukuTools.exec("settings put global $KEY_FORCE_DESKTOP $value", 4_000, canRun)
-        HyperCarRepo.log("DEX: set $KEY_FORCE_DESKTOP=$value ok=${r.ok} err=${r.err.take(120)}")
+        for (key in listOf(KEY_FORCE, KEY_FREEFORM, KEY_MULTI_WINDOW)) {
+            val r = ShizukuTools.exec("settings put global $key $value", 4_000, canRun)
+            HyperCarRepo.log("DEX: set $key=$value ok=${r.ok} err=${r.err.take(80)}")
+        }
     }
 
     /**
      * 在指定副屏上拉起 DeX 桌面。
-     * 成功返回一段可写进日志的说明；失败返回 null，调用方回退到自绘车机首页（不会把车机搞黑）。
+     * 成功返回一段可写进日志的说明；失败返回 null，调用方回退自绘车机首页（不会把车机搞黑）。
      */
     suspend fun launchHome(displayId: Int, owner: IBinder?, current: () -> Boolean): String? {
         if (displayId <= 0) return null
         val canRun = { current() && (owner == null || SpikeShell.userServiceBinder === owner) }
-        // 不硬编码 Activity 名（三星各版本 DeX Home 类名不同），发 HOME 意图，由系统按
-        // 「这块屏是外接桌面屏」来选择桌面；随后用包名探测确认起来的确实是 DeX。
-        val cmd = "am start -a android.intent.action.MAIN -c android.intent.category.HOME --display $displayId"
-        val started = SpikeDisplay.launchWithRetry(cmd, canRun, retry = true) {
-            ShizukuTools.exec(cmd, 8_000, canRun)
+        diagnose(canRun, displayId)
+
+        // 1) 先问系统 DeX Home 的入口 Activity 叫什么，再点名启动（不硬编码类名）。
+        val component = resolveDexHome(canRun)
+        if (component != null) {
+            val cmd = "am start -n $component --display $displayId"
+            val r = ShizukuTools.exec(cmd, 8_000, canRun)
+            HyperCarRepo.log("DEX: 显式启动 exit=${r.code} out=${oneLine(r.out, 140)} err=${oneLine(r.err, 100)}")
+            if (probe(canRun, "explicit")) return markActive(displayId)
+            if (!canRun()) return null
         }
-        if (!started.ok) {
-            HyperCarRepo.log("DEX: HOME 启动失败 ${started.detail}")
-            return null
+
+        // 2) 再试通用 HOME 意图（系统按这块屏的桌面模式选择桌面）。
+        val home = "am start -a android.intent.action.MAIN -c android.intent.category.HOME --display $displayId"
+        val started = SpikeDisplay.launchWithRetry(home, canRun, retry = true) {
+            ShizukuTools.exec(home, 8_000, canRun)
         }
-        delay(1_200)
-        if (!canRun()) return null
-        val probe = ShizukuTools.exec(
-            "dumpsys activity activities | grep -i $DEX_HOME_PKG | head -3", 5_000, canRun,
-        )
-        val proof = probe.out.replace('\n', ' ').trim().take(200)
-        HyperCarRepo.log("DEX: probe ok=${probe.ok} hit=${probe.out.contains(DEX_HOME_PKG)} $proof")
-        if (!probe.out.contains(DEX_HOME_PKG)) {
-            HyperCarRepo.log("DEX: 未检测到 DeX 桌面，回退自绘车机首页")
-            active = false
-            return null
-        }
-        active = true
-        return "DexHome display=$displayId $proof"
+        if (!started.ok) HyperCarRepo.log("DEX: HOME 启动失败 ${started.detail}")
+        if (probe(canRun, "home")) return markActive(displayId)
+
+        active = false
+        HyperCarRepo.log("DEX: 未检测到 DeX 桌面，回退自绘车机首页")
+        return null
     }
+
+    private fun markActive(displayId: Int): String {
+        active = true
+        return "DexHome display=$displayId"
+    }
+
+    /** 探测：活动栈里有 DeX Home 就算成功；再看一眼窗口层，两个都为空才判失败。 */
+    private suspend fun probe(canRun: () -> Boolean, tag: String): Boolean {
+        delay(1_500)
+        if (!canRun()) return false
+        val acts = ShizukuTools.exec("dumpsys activity activities | grep -i -m3 $DEX_HOME_PKG", 6_000, canRun)
+        HyperCarRepo.log("DEX: probe[$tag] activity hit=${acts.out.contains(DEX_HOME_PKG)} ${oneLine(acts.out, 160)}")
+        if (acts.out.contains(DEX_HOME_PKG)) return true
+        val wins = ShizukuTools.exec("dumpsys window windows | grep -i -m3 $DEX_HOME_PKG", 6_000, canRun)
+        HyperCarRepo.log("DEX: probe[$tag] window hit=${wins.out.contains(DEX_HOME_PKG)} ${oneLine(wins.out, 160)}")
+        return wins.out.contains(DEX_HOME_PKG)
+    }
+
+    /** 问系统：DeX Home 的入口 Activity（形如 com.sec.android.app.desktoplauncher/.HomeActivity）。 */
+    private suspend fun resolveDexHome(canRun: () -> Boolean): String? {
+        val r = ShizukuTools.exec(
+            "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $DEX_HOME_PKG",
+            6_000, canRun,
+        )
+        HyperCarRepo.log("DEX: resolve exit=${r.code} out=${oneLine(r.out, 200)} err=${oneLine(r.err, 80)}")
+        return r.out.lineSequence().map { it.trim() }.lastOrNull { it.contains("$DEX_HOME_PKG/") }
+    }
+
+    /** 一次性把判断依据打进日志：装没装、三个开关的值、这块屏的系统描述。 */
+    private suspend fun diagnose(canRun: () -> Boolean, displayId: Int) {
+        val pkg = ShizukuTools.exec("pm list packages | grep -i -E 'desktop|dexhome|dex\\.desktop'", 8_000, canRun)
+        HyperCarRepo.log("DEX-DIAG: pkg ${oneLine(pkg.out, 300)}")
+        val set = ShizukuTools.exec(
+            "settings get global $KEY_FORCE; settings get global $KEY_FREEFORM; settings get global $KEY_MULTI_WINDOW",
+            6_000, canRun,
+        )
+        HyperCarRepo.log("DEX-DIAG: settings ${oneLine(set.out, 80)}")
+        val flags = ShizukuTools.exec("dumpsys display | grep -i -m1 'mDisplayId=$displayId'", 8_000, canRun)
+        HyperCarRepo.log("DEX-DIAG: display ${oneLine(flags.out, 300)}")
+    }
+
+    private fun oneLine(text: String, limit: Int): String =
+        text.replace('\n', ' ').replace('\r', ' ').trim().take(limit)
 }
