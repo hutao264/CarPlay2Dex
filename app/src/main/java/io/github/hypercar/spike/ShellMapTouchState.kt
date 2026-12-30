@@ -37,15 +37,22 @@ internal class ShellMapTouchState<T : Any> {
 
     // Serialize the actual input RPC on this display only. The client may have
     // stopped waiting for a sampled UP before the Binder thread even runs.
-    private inline fun serialized(block: () -> Boolean): Boolean {
+       private inline fun serialized(move: Boolean = false, block: () -> Boolean): Boolean {
         // A frozen target must not keep subsequent input workers waiting for
         // the full Android injection timeout. Never queue a click for replay.
+        // 但 MOVE 不能按“失败”处理：抢不到锁就丢掉这一帧、当作已处理，
+        // 否则一次卡顿会让整段拖拽被补一个 CANCEL，用户看到的就是“断触”。
+        if (move) {
+            if (!order.tryLock()) return true
+            return try { block() } finally { order.unlock() }
+        }
         if (!order.tryLock(32, TimeUnit.MILLISECONDS)) return false
         return try { block() } finally { order.unlock() }
     }
 
     fun dispatch(gesture: T, downTime: Long, action: Int, current: () -> Boolean,
-                 surface: Any? = null, finish: Boolean = false, send: () -> Boolean): Boolean = serialized {
+        surface: Any? = null, finish: Boolean = false, send: () -> Boolean): Boolean = serialized(
+        action == MotionEvent.ACTION_MOVE) {
         if (action == MotionEvent.ACTION_DOWN) {
             if (consumed.put(gesture, Unit) != null || !sendIfMapCardLayoutCurrent(current, send)) return@serialized false
             owner = gesture
