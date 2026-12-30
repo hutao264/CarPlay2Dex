@@ -250,11 +250,19 @@ object CarUiCaster {
             MapController.cancelRetiredFullscreenTouch()
             return cycle
         }
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
+                var lastScreenOffAt = 0L
+        override fun onReceive(context: Context, intent: Intent) {
                 if (!active()) return
+                val now = SystemClock.elapsedRealtime()
+                if (intent.action == Intent.ACTION_SCREEN_OFF) lastScreenOffAt = now
+                // 系统休眠会顺手把面板点亮（旧日志：SCREEN_OFF → 2.2 秒 → SCREEN_ON）。
+                // 只对“自动唤醒”再断电；你自己按电源键超过 3 秒的不会被打扰。
+                if (intent.action == Intent.ACTION_SCREEN_ON && running && lastScreenOffAt > 0L &&
+                    now - lastScreenOffAt < 3_000L) {
+                    HyperCarRepo.log("CARUI: 面板二次断电=${SpikeShell.setPhysicalScreenPower(false)}")
+                }
                 recordScreenChange()
-                events.trySend(intent.action.orEmpty() to SystemClock.elapsedRealtime())
+                events.trySend(intent.action.orEmpty() to now)
             }
         }
         val filter = IntentFilter().apply {
@@ -1089,6 +1097,10 @@ object CarUiCaster {
         }
 
         videoEncoding = VideoEncodingSelection(requested, plan, c.encoderMode, configuredFps, realtimeGuaranteed)
+        // 真息屏：给物理面板断电（scrcpy 同款）。这个接口本来就有，只是从来没人调用。
+        HyperCarRepo.log("CARUI: 面板断电=${SpikeShell.setPhysicalScreenPower(false)}")
+        // 系统不睡：否则休眠时 DPC 会把面板模式重置回 NORMAL，屏又亮回来。
+        withContext(Dispatchers.IO) { ShizukuTools.exec("svc power stayon true", 3_000) { current() } }
         running = true
         if (!keepAudio) CarAudioCapture.start(context, independentAudioSink)
         // 引擎刚起时 nativeSetVideoSize 可能落在 ENGINE 句柄安装之前；延迟补报一次
@@ -1380,6 +1392,9 @@ object CarUiCaster {
         preserveAudioRecovery: Boolean = false,
         mapStopped: Boolean = false,
     ) {
+        // 退出投影必须把面板点亮回来，否则手机会一直黑着
+        runCatching { SpikeShell.setPhysicalScreenPower(true) }
+        withContext(Dispatchers.IO) { ShizukuTools.exec("svc power stayon false", 3_000) }
         directStartup.getAndSet(null)?.let { startup ->
             withContext(NonCancellable + Dispatchers.IO) { startup.finish() }
         }
