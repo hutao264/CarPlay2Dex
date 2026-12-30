@@ -656,7 +656,8 @@ object CarUiCaster {
                     ShizukuTools.isReady && pageRequest != null &&
                     MapController.stablePageRequest(sourcePage) === pageRequest &&
                     HyperCarRepo.snapshots.value.pipeline.screenOwned == true
-                val missing = canRepair && privateHome == null && !sourcePage.map && mounted == null
+                val missing = canRepair && privateHome == null && !sourcePage.map && mounted == null &&
+                    !DexDesktop.active
                 val missingOwner = if (missing) Triple(sourcePage, pageRequest, binding) else null
                 if (missingHome.observe(uptime, id, missing, missingOwner) && home != null && binding != null) {
                     relaunch?.cancel()
@@ -1066,6 +1067,8 @@ object CarUiCaster {
             } else null
         val direct = false
         trace?.log("home_output", "direct=$direct clockDisplay=${clockDisplay?.displayId}")
+       // 选了 DeX 就先告诉系统「外接屏走桌面模式」，必须赶在建屏之前。
+        DexDesktop.prepare(boundService, DexDesktop.enabled())
         val created = if (direct || !current()) "none" else
             SpikeShell.createDisplay(null, width, height, DPI, 0, "hypercar-d1", boundService)
         shellHomeDisplayId = if (direct) -1 else homeId(created)
@@ -1177,23 +1180,17 @@ object CarUiCaster {
         encoder.setPushing(true)
         encoder.requestSyncFrame()
 
-        val canRun = { current() && SpikeShell.userServiceBinder === owner }
-        ShizukuTools.exec("settings put system dexonpc_connection_state 1", 3_000, canRun)
-        ShizukuTools.exec("settings put global force_desktop_mode_on_external_displays 1", 3_000, canRun)
-        val dexLaunch = SpikeDisplay.amStartComponentOnDisplay(
-            shellId,
-            "com.sec.android.app.desktoplinux/.ui.DesktopActivity",
-            canStart = canRun
-        )
-        if (dexLaunch.ok) return "SamsungDeX: ${dexLaunch.detail}"
-
-        val launcherCmd = "am start -a android.intent.action.MAIN -c android.intent.category.HOME --display $shellId"
-        val fallback = SpikeDisplay.launchWithRetry(launcherCmd, canRun, retry = true) {
-            ShizukuTools.exec(launcherCmd, 8_000, canRun)
+        // 选了「Samsung DeX」：把这块虚拟屏交给三星 DeX 桌面；失败就回退自绘车机首页，不会黑屏。
+        if (DexDesktop.enabled()) {
+            DexDesktop.launchHome(shellId, owner, current)?.let { return it }
+            HyperCarRepo.log("CARUI: DeX 未就绪，回退自绘车机首页")
         }
-        if (fallback.ok) return "SamsungDeX-Home: ${fallback.detail}"
-        if (initial && fallback.unconfirmed) throw HomeStartFailure(HomeStartFailure.Stage.UNCONFIRMED, fallback.detail)
-        HyperCarRepo.log("CARUI: Samsung DeX 启动失败 ${fallback.detail}")
+        val launch = SpikeDisplay.amStartComponentOnDisplay(shellId, homeComponent) {
+            current() && SpikeShell.userServiceBinder === owner
+        }
+        if (launch.ok) return launch.detail
+        if (initial && launch.unconfirmed) throw HomeStartFailure(HomeStartFailure.Stage.UNCONFIRMED, launch.detail)
+        HyperCarRepo.log("CARUI: 首页启动失败 ${launch.detail}")
         return null
     }
 
