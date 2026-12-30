@@ -300,6 +300,9 @@ fun CarSourceSection(
                 if (current == "car_ui" || current == "system_carlife" || current == "carwith" && carWithProvider != null) {
                     ProjectionControlSwitches(current, connected, shizukuReadyForSwitches, carWithProvider)
                 }
+                if (current == "car_ui") {
+                    DexDesktopSwitch(connected)
+                }
             }
         }
         return
@@ -730,6 +733,21 @@ internal fun CarWithSettingsShortcut() {
                 android.widget.Toast.LENGTH_LONG).show()
         }
     }) {
-        Text(stringResource(R.string.phone_open_carwith_settings), color = ElectricCyan)
     }
+}
+
+@Composable
+private fun DexDesktopSwitch(connected: Boolean) {
+    val revision = SettingsRevision.value
+    SwitchRow(
+        title = "画面来源用 Samsung DeX",
+        subtitle = "建屏时让这块虚拟屏跑三星 DeX 桌面；关闭则投 HyperCar 自绘车机首页。",
+        checked = remember(revision) { SettingsStore.dexDesktop },
+        enabled = !connected,
+        onCheckedChange = {
+            SettingsStore.dexDesktop = it
+            SettingsRevision.bump()
+            HyperCarRepo.log("STARTUP: Samsung DeX 桌面=${if (it) "开" else "关"}，下次连接生效")
+        },
+    )
 }
