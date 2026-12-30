@@ -250,7 +250,8 @@ object CarUiCaster {
             MapController.cancelRetiredFullscreenTouch()
             return cycle
         }
-                var lastScreenOffAt = 0L
+        var lastScreenOffAt = 0L
+        val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
                 if (!active()) return
                 val now = SystemClock.elapsedRealtime()
