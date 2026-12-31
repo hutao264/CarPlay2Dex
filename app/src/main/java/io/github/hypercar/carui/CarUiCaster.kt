@@ -1091,25 +1091,11 @@ object CarUiCaster {
         }
 
         videoEncoding = VideoEncodingSelection(requested, plan, c.encoderMode, configuredFps, realtimeGuaranteed)
-        // 真息屏：给物理面板断电（scrcpy 同款）。这个接口本来就有，只是从来没人调用。
-        HyperCarRepo.log("CARUI: 面板断电=${SpikeShell.setPhysicalScreenPower(false)}")
-        // 断电后 5 秒内如果面板又被系统点回来（旧日志：SCREEN_OFF → 2.2 秒 → SCREEN_ON），再断一次。
-        // 放在这里而不是屏幕广播里：monitor 那个方法太大，塞匿名对象会被 ART 校验器拒（VerifyError）。
-        scope.launch {
-            var checks = 0
-            while (checks < 10) {
-                checks += 1
-                kotlinx.coroutines.delay(500)
-                if (!current()) return@launch
-                val screenPower = context.getSystemService(PowerManager::class.java)
-                if (screenPower != null && screenPower.isInteractive) {
-                    HyperCarRepo.log("CARUI: 面板二次断电=${SpikeShell.setPhysicalScreenPower(false)}")
-                    return@launch
-                }
-            }
-        }
-        // 系统不睡：否则休眠时 DPC 会把面板模式重置回 NORMAL，屏又亮回来。
-        withContext(Dispatchers.IO) { ShizukuTools.exec("svc power stayon true", 3_000) { current() } }
+        // 熄屏交还给系统：不再给面板断电、也不再强制常亮。
+        // 断电只是“面板黑”，系统仍认为自己亮着 → 双击唤醒(knock-on)永远不生效，
+        // 只能靠“先锁屏再唤醒”硬掰；而手机一锁屏，虚拟屏上的地图输入就会丢。
+        // 现在让手机按自己的屏幕超时正常熄屏：双击就能点亮，投屏靠上面的 CPU 唤醒锁继续跑。
+        withContext(Dispatchers.IO) { ShizukuTools.exec("svc power stayon false", 3_000) { current() } }
         running = true
         if (!keepAudio) CarAudioCapture.start(context, independentAudioSink)
         // 引擎刚起时 nativeSetVideoSize 可能落在 ENGINE 句柄安装之前；延迟补报一次
