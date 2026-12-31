@@ -22,7 +22,13 @@ internal object DexDesktop {
     private const val KEY_FORCE = "force_desktop_mode_on_external_displays"
     private const val KEY_FREEFORM = "enable_freeform_support"
     private const val KEY_MULTI_WINDOW = "enable_non_resizable_multi_window"
-    private const val DEX_HOME_PKG = "com.sec.android.app.desktoplauncher"
+    /** 旧版 One UI（API 28–35）的 DeX 桌面；One UI 8 / Android 16 上已经没有这个包。 */
+    private const val DEX_HOME_LEGACY = "com.sec.android.app.desktoplauncher"
+    /** One UI 8 / Android 16：DeX 桌面并进 One UI 桌面，入口是 SECONDARY_HOME。 */
+    private const val DEX_HOME_CURRENT =
+        "com.sec.android.app.launcher/com.honeyspace.dexservice.SecondaryLauncher"
+    /** 真起来的判据：系统给这块屏加了 Dex 任务栏窗口。 */
+    private const val DEX_PROBE_WINDOW = "DexTaskbarWindow"
 
     /** DeX 真的起来了吗：只有它 true 时，首页自动恢复才会让位给 DeX，避免把 DeX 顶掉。 */
     @Volatile
@@ -51,12 +57,12 @@ internal object DexDesktop {
         val canRun = { current() && (owner == null || SpikeShell.userServiceBinder === owner) }
         diagnose(canRun, displayId)
 
-        // 1) 先问系统 DeX Home 的入口 Activity 叫什么，再点名启动（不硬编码类名）。
-        val component = resolveDexHome(canRun)
-        if (component != null) {
+        // 1) 点名启动：先问系统这块屏该用哪个桌面，再逐个候选点名启动。
+        val resolved = resolveDexHome(canRun)
+        for (component in listOfNotNull(resolved, DEX_HOME_CURRENT, DEX_HOME_LEGACY).distinct()) {
             val cmd = "am start -n $component --display $displayId"
             val r = ShizukuTools.exec(cmd, 8_000, canRun)
-            HyperCarRepo.log("DEX: 显式启动 exit=${r.code} out=${oneLine(r.out, 140)} err=${oneLine(r.err, 100)}")
+            HyperCarRepo.log("DEX: 显式启动 $component exit=${r.code} out=${oneLine(r.out, 60)} err=${oneLine(r.err, 80)}")
             if (probe(canRun, "explicit")) return markActive(displayId)
             if (!canRun()) return null
         }
@@ -79,26 +85,31 @@ internal object DexDesktop {
         return "DexHome display=$displayId"
     }
 
-    /** 探测：活动栈里有 DeX Home 就算成功；再看一眼窗口层，两个都为空才判失败。 */
+    /** 探测：这块屏上出现 Dex 任务栏窗口，或活动栈里是 DeX 桌面，就算成功。 */
     private suspend fun probe(canRun: () -> Boolean, tag: String): Boolean {
         delay(1_500)
         if (!canRun()) return false
-        val acts = ShizukuTools.exec("dumpsys activity activities | grep -i -m3 $DEX_HOME_PKG", 6_000, canRun)
-        HyperCarRepo.log("DEX: probe[$tag] activity hit=${acts.out.contains(DEX_HOME_PKG)} ${oneLine(acts.out, 160)}")
-        if (acts.out.contains(DEX_HOME_PKG)) return true
-        val wins = ShizukuTools.exec("dumpsys window windows | grep -i -m3 $DEX_HOME_PKG", 6_000, canRun)
-        HyperCarRepo.log("DEX: probe[$tag] window hit=${wins.out.contains(DEX_HOME_PKG)} ${oneLine(wins.out, 160)}")
-        return wins.out.contains(DEX_HOME_PKG)
-    }
-
-    /** 问系统：DeX Home 的入口 Activity（形如 com.sec.android.app.desktoplauncher/.HomeActivity）。 */
-    private suspend fun resolveDexHome(canRun: () -> Boolean): String? {
-        val r = ShizukuTools.exec(
-            "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $DEX_HOME_PKG",
+        val wins = ShizukuTools.exec("dumpsys window windows | grep -c $DEX_PROBE_WINDOW", 6_000, canRun)
+        val bars = wins.out.trim().toIntOrNull() ?: 0
+        HyperCarRepo.log("DEX: probe[$tag] taskbar=$bars")
+        if (bars > 0) return true
+        val acts = ShizukuTools.exec(
+            "dumpsys activity activities | grep -i -m2 'honeyspace.dexservice.SecondaryLauncher'",
             6_000, canRun,
         )
-        HyperCarRepo.log("DEX: resolve exit=${r.code} out=${oneLine(r.out, 200)} err=${oneLine(r.err, 80)}")
-        return r.out.lineSequence().map { it.trim() }.lastOrNull { it.contains("$DEX_HOME_PKG/") }
+        HyperCarRepo.log("DEX: probe[$tag] activity hit=${acts.out.contains("SecondaryLauncher")} ${oneLine(acts.out, 120)}")
+        return acts.out.contains("SecondaryLauncher")
+    }
+    /** 问系统：这类屏该用哪个桌面（One UI 8 走 SECONDARY_HOME，旧版走 desktoplauncher）。 */
+    private suspend fun resolveDexHome(canRun: () -> Boolean): String? {
+        val r = ShizukuTools.exec(
+            "cmd package query-activities -a android.intent.action.MAIN -c android.intent.category.SECONDARY_HOME",
+            6_000, canRun,
+        )
+        val hit = r.out.lineSequence().map { it.trim() }
+            .firstOrNull { it.startsWith("com.sec.android.app.launcher/") }
+        HyperCarRepo.log("DEX: resolve exit=${r.code} hit=$hit err=${oneLine(r.err, 80)}")
+        return hit
     }
 
     /** 一次性把判断依据打进日志：装没装、三个开关的值、这块屏的系统描述。 */
