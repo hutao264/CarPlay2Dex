@@ -321,6 +321,7 @@ fun CarSourceSection(
                 color = TextSecondary, style = MaterialTheme.typography.bodySmall)
             if (current == "car_ui") {
                 ProjectionControlSwitches(current, connected, shizukuReadyForSwitches)
+                DexDesktopSwitch(connected)
             }
             Spacer(Modifier.height(8.dp))
             if (shizukuReadyForSwitches) {
