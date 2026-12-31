@@ -647,7 +647,7 @@ object CarUiCaster {
                     ShizukuTools.isReady && pageRequest != null &&
                     MapController.stablePageRequest(sourcePage) === pageRequest &&
                     HyperCarRepo.snapshots.value.pipeline.screenOwned == true
-                val missing = canRepair && privateHome == null && !sourcePage.map && mounted == null
+                val missing = canRepair && privateHome == null && !sourcePage.map && mounted == null && !DexDesktop.active
                 val missingOwner = if (missing) Triple(sourcePage, pageRequest, binding) else null
                 if (missingHome.observe(uptime, id, missing, missingOwner) && home != null && binding != null) {
                     relaunch?.cancel()
@@ -1091,11 +1091,12 @@ object CarUiCaster {
         }
 
         videoEncoding = VideoEncodingSelection(requested, plan, c.encoderMode, configuredFps, realtimeGuaranteed)
-        // 熄屏交还给系统：不再给面板断电、也不再强制常亮。
-        // 断电只是“面板黑”，系统仍认为自己亮着 → 双击唤醒(knock-on)永远不生效，
-        // 只能靠“先锁屏再唤醒”硬掰；而手机一锁屏，虚拟屏上的地图输入就会丢。
-        // 现在让手机按自己的屏幕超时正常熄屏：双击就能点亮，投屏靠上面的 CPU 唤醒锁继续跑。
-        withContext(Dispatchers.IO) { ShizukuTools.exec("svc power stayon false", 3_000) { current() } }
+        // 面板断电：手机保持「唤醒且未锁屏」，面板全黑。
+        // 不能改成让系统自己熄屏：一旦锁屏，MapController 会把全屏地图输入主动暂停
+        // （fullscreenInputActive 要求 !mapPausedForLock），全屏就必然断触。
+        HyperCarRepo.log("CARUI: 面板断电=${SpikeShell.setPhysicalScreenPower(false)}")
+        // 系统不睡：休眠后 DPC 会把面板模式重置回 NORMAL，屏会亮，并且会进锁屏。
+        withContext(Dispatchers.IO) { ShizukuTools.exec("svc power stayon true", 3_000) { current() } }
         running = true
         if (!keepAudio) CarAudioCapture.start(context, independentAudioSink)
         // 引擎刚起时 nativeSetVideoSize 可能落在 ENGINE 句柄安装之前；延迟补报一次
